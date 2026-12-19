@@ -9,7 +9,8 @@ import {
     Trash,
     Upload,
     X,
-    User
+    User,
+    GripVertical
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -19,6 +20,7 @@ type Coordinator = {
     name: string;
     role: string;
     path?: string;
+    position?: number;
 };
 
 type GroupConfig = {
@@ -119,18 +121,28 @@ export default function CoordinatorsClient({
     const [imageFile, setImageFile] =
         useState<File | null>(null);
 
+    // id of the row currently being dragged
+    const [dragId, setDragId] = useState<string | null>(null);
+
     const router = useRouter();
     const supabase = createClient();
 
     const currentConfig = GROUPS[activeTab];
 
-    // Only show rows belonging to the selected tab.
-    const visibleRows = (data[currentConfig.table] || []).filter(
-        (item) =>
+    // Only show rows belonging to the selected tab, sorted by position.
+    const visibleRows = (data[currentConfig.table] || [])
+        .filter((item) =>
             currentConfig.filter
                 ? currentConfig.filter(item.role)
                 : true
-    );
+        )
+        .sort(
+            (a, b) =>
+                (a.position ?? 0) - (b.position ?? 0) ||
+                String(a.id).localeCompare(String(b.id), undefined, {
+                    numeric: true
+                })
+        );
 
     // ----------------------------------------
     // ADD MEMBER
@@ -163,6 +175,7 @@ export default function CoordinatorsClient({
         const { data: newData, error } = await supabase
             .from(currentConfig.table)
             .select("*")
+            .order("position", { ascending: true })
             .order("id", { ascending: true });
 
         if (!error && newData) {
@@ -203,6 +216,75 @@ export default function CoordinatorsClient({
         } finally {
             setLoading(false);
         }
+    };
+
+    // ----------------------------------------
+    // DRAG AND DROP REORDER
+    // ----------------------------------------
+    const handleDrop = async (targetId: string) => {
+        if (!dragId || dragId === targetId) {
+            setDragId(null);
+            return;
+        }
+
+        const rows = [...visibleRows];
+        const from = rows.findIndex((r) => r.id === dragId);
+        const to = rows.findIndex((r) => r.id === targetId);
+
+        if (from < 0 || to < 0) {
+            setDragId(null);
+            return;
+        }
+
+        // move the dragged row to its new place
+        const [moved] = rows.splice(from, 1);
+        rows.splice(to, 0, moved);
+
+        // reuse the position numbers these rows already hold,
+        // so rows from other tabs (same table) are not disturbed
+        const slots = visibleRows
+            .map((r) => r.position ?? 0)
+            .sort((a, b) => a - b);
+
+        const updated = rows.map((r, i) => ({
+            ...r,
+            position: slots[i]
+        }));
+
+        // update the screen immediately
+        setData((prev) => ({
+            ...prev,
+            [currentConfig.table]: (prev[currentConfig.table] || []).map(
+                (r) => updated.find((u) => u.id === r.id) ?? r
+            )
+        }));
+        setDragId(null);
+
+        // save only the rows whose position changed
+        const changed = updated.filter(
+            (u) =>
+                visibleRows.find((v) => v.id === u.id)?.position !==
+                u.position
+        );
+
+        const results = await Promise.all(
+            changed.map((u) =>
+                supabase
+                    .from(currentConfig.table)
+                    .update({ position: u.position })
+                    .eq("id", u.id)
+            )
+        );
+
+        const failed = results.find((r) => r.error);
+
+        if (failed?.error) {
+            alert("Could not save order: " + failed.error.message);
+            await refreshTable();
+            return;
+        }
+
+        router.refresh();
     };
 
     // ----------------------------------------
@@ -263,12 +345,18 @@ export default function CoordinatorsClient({
             }
 
             // ----------------------------------------
-            // ADD NEW MEMBER
+            // ADD NEW MEMBER (goes to the bottom)
             // ----------------------------------------
             else {
+                const tableRows = data[currentConfig.table] || [];
+                const maxPos = tableRows.reduce(
+                    (m, r) => Math.max(m, r.position ?? 0),
+                    0
+                );
+
                 const { error } = await supabase
                     .from(currentConfig.table)
-                    .insert([itemData]);
+                    .insert([{ ...itemData, position: maxPos + 1 }]);
 
                 if (error) {
                     throw error;
@@ -402,11 +490,20 @@ export default function CoordinatorsClient({
                             {visibleRows.map((item) => (
                                 <tr
                                     key={item.id}
-                                    className="hover:bg-white/5 transition-colors"
+                                    draggable
+                                    onDragStart={() => setDragId(item.id)}
+                                    onDragOver={(e) => e.preventDefault()}
+                                    onDrop={() => handleDrop(item.id)}
+                                    onDragEnd={() => setDragId(null)}
+                                    className={`hover:bg-white/5 transition-colors cursor-grab ${
+                                        dragId === item.id ? "opacity-40" : ""
+                                    }`}
                                 >
 
                                     {/* MEMBER */}
                                     <td className="px-6 py-4 font-medium text-white flex items-center gap-3">
+
+                                        <GripVertical className="h-4 w-4 shrink-0 text-gray-500" />
 
                                         <div className="w-10 h-10 rounded-full overflow-hidden relative border border-white/10 bg-gray-800 flex items-center justify-center">
 
